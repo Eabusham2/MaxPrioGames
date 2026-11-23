@@ -141,3 +141,12 @@ The last two are explicit test/measurement modes, not normal runtime logging.
 ## License
 
 [MIT](LICENSE). Game names belong to their respective owners. MaxPrioGames is an independent utility.
+
+## Search keywords (ignore)
+
+`maxpriogames`, `windows`, `win32`, `cpp`, `gaming`, `pc-gaming`,
+`process-priority`, `realtime-priority`, `cpu-affinity`, `processor-affinity`, `cpu-sets`, `processor-groups`,
+`process-management`, `process-monitoring`, `game-detection`, `game-catalog`, `installed-games`, `steam`,
+`steam-library`, `epic-games`, `executable-matching`, `per-program-settings`, `priority-restoration`, `affinity-restoration`,
+`system-tray`, `tray-application`, `task-scheduler`, `start-with-windows`, `portable-app`, `native-desktop`,
+`single-instance`, `local-settings`, `cmake`, `inno-setup`, `game-services`, `executable-picker`
