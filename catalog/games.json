@@ -1594,12 +1594,15 @@
       ],
       "pathHints": [
         ".minecraft\\runtime",
-        "minecraft launcher\\runtime"
+        "minecraft launcher\\runtime",
+        "microsoft.4297127d64ec6_8wekyb3d8bbwe\\localcache\\local\\runtime",
+        "prismlauncher\\java",
+        ".lunarclient\\jre"
       ],
       "service": false,
       "source": "https://www.minecraft.net/en-us/store/minecraft-java-bedrock-edition-pc",
       "selection": "Additional major PC game",
-      "detection": "Exact executable; generic names require game-specific path"
+      "detection": "Exact executable; generic names require game-specific path or a Minecraft client launch command line"
     },
     {
       "id": "minecraft-bedrock",

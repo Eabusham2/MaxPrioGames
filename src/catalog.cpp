@@ -104,7 +104,7 @@ const std::vector<CatalogEntry>& catalog() {
         {L"fortnite", L"Fortnite", {L"FortniteClient-Win64-Shipping.exe", L"FortniteClient-Win64-Shipping_BE.exe", L"FortniteClient-Win64-Shipping_EAC.exe"}, {}, false, {}},
         {L"valorant", L"VALORANT", {L"VALORANT-Win64-Shipping.exe"}, {}, false, {}},
         {L"league-of-legends", L"League of Legends", {L"League of Legends.exe"}, {}, false, {}},
-        {L"minecraft-java", L"Minecraft: Java Edition", {L"javaw.exe", L"java.exe"}, {L".minecraft\\runtime", L"minecraft launcher\\runtime"}, false, {}},
+        {L"minecraft-java", L"Minecraft: Java Edition", {L"javaw.exe", L"java.exe"}, {L".minecraft\\runtime", L"minecraft launcher\\runtime", L"microsoft.4297127d64ec6_8wekyb3d8bbwe\\localcache\\local\\runtime", L"prismlauncher\\java", L".lunarclient\\jre"}, false, {}},
         {L"minecraft-bedrock", L"Minecraft: Bedrock Edition", {L"Minecraft.Windows.exe"}, {}, false, {}},
         {L"roblox", L"Roblox", {L"RobloxPlayerBeta.exe"}, {}, false, {}},
         {L"world-of-warcraft", L"World of Warcraft", {L"Wow.exe", L"WowClassic.exe", L"WowClassicT.exe"}, {}, false, {}},

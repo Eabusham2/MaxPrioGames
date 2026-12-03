@@ -26,7 +26,7 @@ Requires Windows 10 version 1809 or later, or Windows 11, x64. The executable re
 - Expands affinity using supported Windows APIs, respecting processor groups and OS restrictions.
 - Shows the number of **managed processes actually at Realtime** in the tray icon. Failed attempts do not increase the count.
 - Includes a reviewed catalog of **110 games and 10 game-service families**, plus installed-game discovery.
-- Lets you add an EXE, select an open window, disable a default entry, or remove a custom/discovered program.
+- Lets you pick a running process, add an EXE, select an open window, disable a default entry, or remove a custom/discovered program.
 - Saves changes locally and restores the previous priority/affinity on removal or a normal exit where the process still has the values MaxPrioGames applied.
 
 There are **no automatic popups, warnings, sounds, permission-denial notifications, or confirmation dialogs**. Realtime is the default behavior. The main window shows the program list and successful Realtime counts only when you open it.
@@ -40,6 +40,7 @@ There are **no automatic popups, warnings, sounds, permission-denial notificatio
 | Select a window in that menu | Add its actual executable path, or re-enable an existing default rule. |
 | Middle-click the tray icon | Quit. |
 | Click a program's checkbox | Enable or disable its rule. |
+| **Add process** | Pick from running programs (shown with their window titles, filterable) to manage whenever they run. Double-click or Enter adds. |
 | **Add EXE** | Select another executable to manage whenever it runs. |
 | **Remove** | Disable a built-in entry, or remove and exclude an added/detected executable. |
 | Minimize | Minimize normally to the taskbar. |
@@ -72,7 +73,7 @@ This is a coverage catalog based on a dated Steam chart plus selected major game
 
 Automatic recognition uses:
 
-1. Exact catalog executable names, with game-specific path checks for generic names.
+1. Exact catalog executable names, with game-specific path checks for generic names. Minecraft: Java Edition is also recognized from its `java.exe`/`javaw.exe` launch command line, so it is found with the official launcher, Prism Launcher, MultiMC, Fabric, Forge/NeoForge, or Lunar on any installed JDK.
 2. Installed Steam app IDs and their manifest directories.
 3. Local Steam metadata identifying additional installed apps as games.
 4. Epic installation metadata explicitly identifying a game, or matching a known catalog entry.

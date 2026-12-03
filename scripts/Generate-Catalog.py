@@ -68,7 +68,10 @@ doc = [
     "Known executable aliases provide additional coverage for other stores. "
     "Generic filenames such as javaw.exe, Agent.exe, Discovery.exe, and "
     "ShooterGame.exe require a game-specific path hint. They are never global "
-    "wildcards. Windows paths are matched without regard to case.",
+    "wildcards. Minecraft: Java Edition is also recognized from its java.exe/"
+    "javaw.exe launch command line (vanilla, Prism, MultiMC, Fabric, Forge, "
+    "NeoForge, Lunar), so it is found on any JDK any launcher uses. Windows "
+    "paths are matched without regard to case.",
     "",
     "An empty alias cell means detection uses the Steam installation. It does "
     "not imply that an unverified executable name was fabricated. Alias "

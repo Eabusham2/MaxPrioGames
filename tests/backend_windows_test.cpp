@@ -4,6 +4,8 @@
 #include "engine.hpp"
 #include <windows.h>
 #include <algorithm>
+#include <cstdint>
+#include <string>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -50,6 +52,56 @@ ULONG firstCpuSet(HANDLE process) {
         pos += info->Size;
     }
     return 0xffffffffu;
+}
+void launch(Child& child, const std::wstring& image, const std::wstring& extra) {
+    const auto eventName = L"Local\\MaxPrioGames.JavaTest." + std::to_wstring(GetCurrentProcessId()) + L"." +
+        std::to_wstring(GetTickCount64()) + L"." + std::to_wstring(reinterpret_cast<std::uintptr_t>(&child));
+    child.event = CreateEventW(nullptr, TRUE, FALSE, eventName.c_str());
+    require(child.event != nullptr, "could not create Java test stop event");
+    std::wstring command = L"\"" + image + L"\" \"" + eventName + L"\" " + extra;
+    STARTUPINFOW startup{}; startup.cb = sizeof(startup);
+    require(CreateProcessW(image.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS,
+                           nullptr, nullptr, &startup, &child.process) != FALSE, "could not start javaw.exe test helper");
+}
+// Prism and other launchers run Minecraft on whatever JDK is installed, so the
+// game must be recognized from its java command line, not a runtime path.
+void minecraftCommandLine(const std::wstring& helper) {
+    wchar_t temp[MAX_PATH]{};
+    require(GetTempPathW(MAX_PATH, temp) != 0, "temp path");
+    const std::wstring directory = std::wstring(temp) + L"MaxPrioGames.JavaTest." + std::to_wstring(GetCurrentProcessId());
+    CreateDirectoryW(directory.c_str(), nullptr);
+    const std::wstring javaw = directory + L"\\javaw.exe";
+    require(CopyFileW(helper.c_str(), javaw.c_str(), FALSE) != FALSE, "copy helper as javaw.exe");
+    {
+        Child game, other;
+        launch(game, javaw, L"-Xmx2G -cp C:/PrismLauncher/jars/NewLaunch.jar org.prismlauncher.EntryPoint");
+        launch(other, javaw, L"-cp app.jar com.example.Main");
+        mpg::Settings settings;
+        settings.intervalSeconds = 1;
+        settings.detectInstalledGames = false;
+        settings.includeGameServices = false;
+        for (const auto& entry : mpg::catalog()) if (entry.id != L"minecraft-java") settings.disabledDefaults.push_back(entry.id);
+        mpg::Monitor monitor([] {});
+        monitor.start(settings);
+        auto find = [](const mpg::Snapshot& snapshot, DWORD pid) {
+            return std::find_if(snapshot.processes.begin(), snapshot.processes.end(),
+                [&](const mpg::RunningProcess& p) { return p.pid == pid; });
+        };
+        require(await([&] {
+            const auto snapshot = monitor.snapshot();
+            const auto found = find(snapshot, game.process.dwProcessId);
+            return found != snapshot.processes.end() && found->managed && found->catalogId == L"minecraft-java" &&
+                GetPriorityClass(game.process.hProcess) == REALTIME_PRIORITY_CLASS;
+        }), "Prism-launched javaw.exe on an arbitrary JDK path was not recognized as Minecraft");
+        const auto snapshot = monitor.snapshot();
+        const auto unrelated = find(snapshot, other.process.dwProcessId);
+        require(unrelated != snapshot.processes.end() && !unrelated->managed &&
+                GetPriorityClass(other.process.hProcess) != REALTIME_PRIORITY_CLASS, "unrelated Java program was promoted");
+        monitor.stop();
+        require(GetPriorityClass(game.process.hProcess) == NORMAL_PRIORITY_CLASS, "Minecraft helper priority not restored on quit");
+    }
+    for (int attempt = 0; attempt < 50 && !DeleteFileW(javaw.c_str()); ++attempt) Sleep(100);
+    RemoveDirectoryW(directory.c_str());
 }
 }
 int wmain(int argc, wchar_t** argv) {
@@ -114,8 +166,10 @@ int wmain(int argc, wchar_t** argv) {
         require(await(realtime), "restart monitor failed");
         monitor.stop();
         require(restored(HIGH_PRIORITY_CLASS), "normal quit did not restore captured original values");
+        minecraftCommandLine(argv[1]);
         std::cout << "Actual Realtime readback, all allowed affinity, exclusion, count, restart, and conditional restoration passed; CPU-set fixture="
-                  << (selectedSet ? "selected and restored" : "default selection") << "; processor groups=" << GetActiveProcessorGroupCount() << '\n';
+                  << (selectedSet ? "selected and restored" : "default selection") << "; processor groups=" << GetActiveProcessorGroupCount()
+                  << "; Minecraft javaw.exe recognized from its command line on an arbitrary JDK path\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

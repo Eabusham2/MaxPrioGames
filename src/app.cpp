@@ -14,6 +14,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -32,6 +33,7 @@
 
 namespace {
 constexpr wchar_t kMainClass[] = L"MaxPrioGames.Main";
+constexpr wchar_t kPickerClass[] = L"MaxPrioGames.ProcessPicker";
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kSnapshotMessage = WM_APP + 2;
 constexpr UINT kSmokeMessage = WM_APP + 3;
@@ -40,7 +42,8 @@ constexpr UINT_PTR kBenchmarkTimer = 1;
 constexpr UINT_PTR kTrayRetryTimer = 2;
 constexpr int kSearch = 101, kList = 102, kAdd = 103, kRemove = 104;
 constexpr int kDetect = 105, kServices = 106, kInterval = 107, kApply = 108;
-constexpr int kToTray = 109, kQuit = 110, kStartup = 111;
+constexpr int kToTray = 109, kQuit = 110, kStartup = 111, kAddProcess = 112;
+constexpr int kPickFilter = 201, kPickList = 202, kPickAdd = 203, kPickCancel = 204;
 constexpr int kMenuOpen = 1001, kMenuQuit = 1002, kMenuWindowBase = 2000;
 constexpr COLORREF kInk = RGB(24, 34, 45);
 constexpr COLORREF kMuted = RGB(91, 104, 119);
@@ -214,6 +217,56 @@ std::vector<WindowChoice> OpenWindows() {
     return windows;
 }
 
+struct ProcessChoice { std::wstring name; std::wstring title; std::wstring path; unsigned count = 0; };
+
+// Running programs for the "Add process" picker: one entry per executable
+// path (rules are stored per path), with a visible window title when one
+// exists so e.g. javaw.exe shows as "Minecraft 1.21.4". Windows' own
+// binaries are left out to keep the list to things a player would pick.
+std::vector<ProcessChoice> RunningPrograms(const std::wstring& self) {
+    std::map<DWORD, std::wstring> titles;
+    EnumWindows([](HWND window, LPARAM parameter) -> BOOL {
+        auto& found = *reinterpret_cast<std::map<DWORD, std::wstring>*>(parameter);
+        if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER)) return TRUE;
+        if (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        // Never query our own windows: GetWindowText would send to this thread.
+        if (!pid || pid == GetCurrentProcessId() || found.count(pid)) return TRUE;
+        wchar_t text[256]{};
+        if (GetWindowTextW(window, text, 256) > 0) found[pid] = text;
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&titles));
+    wchar_t windowsDirectory[MAX_PATH]{};
+    const UINT length = GetWindowsDirectoryW(windowsDirectory, MAX_PATH);
+    const std::wstring windowsRoot = length && length < MAX_PATH ? std::wstring(windowsDirectory, length) : std::wstring{};
+    std::map<std::wstring, ProcessChoice> byPath;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+            if (entry.th32ProcessID <= 4 || entry.th32ProcessID == GetCurrentProcessId()) continue;
+            const std::wstring path = ProcessPath(entry.th32ProcessID);
+            if (path.empty() || mpg::samePath(path, self)) continue;
+            if (!windowsRoot.empty() && mpg::pathWithin(path, windowsRoot)) continue;
+            auto& choice = byPath[mpg::normalizePath(path)];
+            if (choice.path.empty()) { choice.path = path; choice.name = Basename(path); }
+            ++choice.count;
+            const auto title = titles.find(entry.th32ProcessID);
+            if (choice.title.empty() && title != titles.end()) choice.title = title->second;
+        }
+        CloseHandle(snapshot);
+    }
+    std::vector<ProcessChoice> result;
+    for (auto& item : byPath) result.push_back(std::move(item.second));
+    std::sort(result.begin(), result.end(), [](const ProcessChoice& left, const ProcessChoice& right) {
+        if (left.title.empty() != right.title.empty()) return !left.title.empty();
+        return CompareStringOrdinal(left.name.c_str(), -1, right.name.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+    });
+    return result;
+}
+
 struct Row {
     std::wstring key;
     std::wstring name;
@@ -226,6 +279,7 @@ struct Row {
 
 struct App;
 LRESULT CALLBACK MainProc(HWND, UINT, WPARAM, LPARAM);
+LRESULT CALLBACK PickerProc(HWND, UINT, WPARAM, LPARAM);
 
 struct App {
     HINSTANCE instance = nullptr;
@@ -233,6 +287,8 @@ struct App {
     HWND list = nullptr;
     HWND search = nullptr;
     HWND startupButton = nullptr;
+    HWND picker = nullptr, pickerList = nullptr, pickerFilter = nullptr;
+    std::vector<ProcessChoice> pickerAll, pickerShown;
     UINT dpi = 96;
     UINT taskbarCreated = 0, quitMessage = 0, showMessage = 0;
     HICON trayIcon = nullptr;
@@ -290,10 +346,11 @@ struct App {
         INITCOMMONCONTROLSEX common{sizeof(common), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
         InitCommonControlsEx(&common);
         makeFonts();
-        search = control(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, kSearch, 20, 82, 320, 30, WS_EX_CLIENTEDGE);
+        search = control(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, kSearch, 20, 82, 214, 30, WS_EX_CLIENTEDGE);
         SendMessageW(search, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Find a game or program"));
-        control(L"BUTTON", L"Add EXE", WS_TABSTOP | BS_PUSHBUTTON, kAdd, 352, 82, 92, 30);
-        control(L"BUTTON", L"Remove", WS_TABSTOP | BS_PUSHBUTTON, kRemove, 454, 82, 102, 30);
+        control(L"BUTTON", L"Add process", WS_TABSTOP | BS_PUSHBUTTON, kAddProcess, 244, 82, 106, 30);
+        control(L"BUTTON", L"Add EXE", WS_TABSTOP | BS_PUSHBUTTON, kAdd, 358, 82, 90, 30);
+        control(L"BUTTON", L"Remove", WS_TABSTOP | BS_PUSHBUTTON, kRemove, 456, 82, 100, 30);
         list = control(WC_LISTVIEWW, L"", WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER,
             kList, 20, 124, 536, 270, WS_EX_CLIENTEDGE);
         ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_CHECKBOXES | LVS_EX_DOUBLEBUFFER);
@@ -479,6 +536,95 @@ struct App {
         dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
         if (GetOpenFileNameW(&dialog)) addProgram(path.data());
     }
+    HWND pickerControl(const wchar_t* cls, const wchar_t* text, DWORD style, int id,
+                       int x, int y, int width, int height, DWORD extended = 0) {
+        HWND child = CreateWindowExW(extended, cls, text, WS_CHILD | WS_VISIBLE | style,
+            px(x), px(y), px(width), px(height), picker,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        return child;
+    }
+    void fillPicker() {
+        if (!pickerList) return;
+        wchar_t queryText[256]{};
+        GetWindowTextW(pickerFilter, queryText, 256);
+        const std::wstring query = queryText;
+        pickerShown.clear();
+        for (const auto& choice : pickerAll)
+            if (query.empty() || Contains(choice.name, query) || Contains(choice.title, query) || Contains(choice.path, query))
+                pickerShown.push_back(choice);
+        SendMessageW(pickerList, WM_SETREDRAW, FALSE, 0);
+        ListView_DeleteAllItems(pickerList);
+        for (std::size_t index = 0; index < pickerShown.size(); ++index) {
+            const auto& choice = pickerShown[index];
+            std::wstring name = choice.name;
+            if (choice.count > 1) name += L"  \u00d7" + std::to_wstring(choice.count);
+            LVITEMW item{};
+            item.mask = LVIF_TEXT;
+            item.iItem = static_cast<int>(index);
+            item.pszText = name.data();
+            ListView_InsertItem(pickerList, &item);
+            ListView_SetItemText(pickerList, static_cast<int>(index), 1, const_cast<LPWSTR>(choice.title.c_str()));
+            ListView_SetItemText(pickerList, static_cast<int>(index), 2, const_cast<LPWSTR>(choice.path.c_str()));
+        }
+        if (!pickerShown.empty()) ListView_SetItemState(pickerList, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        SendMessageW(pickerList, WM_SETREDRAW, TRUE, 0);
+        InvalidateRect(pickerList, nullptr, TRUE);
+    }
+    void openPicker() {
+        if (picker) { SetForegroundWindow(picker); return; }
+        RECT outer{0, 0, px(560), px(400)};
+        const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+        AdjustWindowRectExForDpi(&outer, style, FALSE, WS_EX_DLGMODALFRAME, dpi);
+        const int width = outer.right - outer.left, height = outer.bottom - outer.top;
+        RECT owner{};
+        GetWindowRect(main, &owner);
+        const int x = owner.left + ((owner.right - owner.left) - width) / 2;
+        const int y = owner.top + ((owner.bottom - owner.top) - height) / 2;
+        picker = CreateWindowExW(WS_EX_DLGMODALFRAME, kPickerClass, L"Add a running program",
+            style, x, y, width, height, main, nullptr, instance, this);
+        if (!picker) return;
+        pickerFilter = pickerControl(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, kPickFilter, 12, 12, 536, 28, WS_EX_CLIENTEDGE);
+        SendMessageW(pickerFilter, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Filter by name, window title, or path"));
+        pickerList = pickerControl(WC_LISTVIEWW, L"", WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER,
+            kPickList, 12, 48, 536, 296, WS_EX_CLIENTEDGE);
+        ListView_SetExtendedListViewStyle(pickerList, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+        const std::array<const wchar_t*, 3> titles{L"Program", L"Window", L"Path"};
+        const std::array<int, 3> widths{150, 170, 400};
+        for (int i = 0; i < 3; ++i) {
+            LVCOLUMNW column{};
+            column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+            column.pszText = const_cast<LPWSTR>(titles[i]);
+            column.cx = px(widths[i]);
+            column.iSubItem = i;
+            ListView_InsertColumn(pickerList, i, &column);
+        }
+        pickerControl(L"BUTTON", L"Add", WS_TABSTOP | BS_DEFPUSHBUTTON, kPickAdd, 360, 356, 90, 32);
+        pickerControl(L"BUTTON", L"Cancel", WS_TABSTOP | BS_PUSHBUTTON, kPickCancel, 458, 356, 90, 32);
+        pickerAll = RunningPrograms(mpg::startup::executablePath());
+        fillPicker();
+        EnableWindow(main, FALSE);
+        ShowWindow(picker, SW_SHOW);
+        SetForegroundWindow(picker);
+        SetFocus(pickerFilter);
+    }
+    void closePicker() {
+        if (!picker) return;
+        EnableWindow(main, TRUE);
+        HWND closing = picker;
+        picker = pickerList = pickerFilter = nullptr;
+        pickerAll.clear();
+        pickerShown.clear();
+        DestroyWindow(closing);
+        if (IsWindowVisible(main)) SetForegroundWindow(main);
+    }
+    void addPicked() {
+        const int selected = pickerList ? ListView_GetNextItem(pickerList, -1, LVNI_SELECTED) : -1;
+        if (selected < 0 || selected >= static_cast<int>(pickerShown.size())) return;
+        const std::wstring path = pickerShown[selected].path;
+        closePicker();
+        addProgram(path);
+    }
     void applyInterval() {
         wchar_t text[20]{};
         GetDlgItemTextW(main, kInterval, text, 20);
@@ -655,7 +801,7 @@ struct App {
         const bool windowCreated = IsWindow(main) != FALSE;
         const bool initialZero = shownCount == 0;
         const bool listCreated = IsWindow(list) && ListView_GetItemCount(list) == static_cast<int>(mpg::catalog().size());
-        const bool controlsExist = GetDlgItem(main, kAdd) && GetDlgItem(main, kRemove) &&
+        const bool controlsExist = GetDlgItem(main, kAdd) && GetDlgItem(main, kAddProcess) && GetDlgItem(main, kRemove) &&
             GetDlgItem(main, kQuit) && GetDlgItem(main, kToTray) && GetDlgItem(main, kDetect) && GetDlgItem(main, kServices);
         snapshot.realtimeCount = 3;
         updateTray();
@@ -665,6 +811,11 @@ struct App {
         const bool menuWorks = menu && GetMenuItemCount(menu) == 6 && GetMenuItemID(menu, 0) == kMenuOpen &&
             GetMenuItemID(menu, 3) == kMenuWindowBase && GetMenuItemID(menu, 5) == kMenuQuit;
         if (menu) DestroyMenu(menu);
+        openPicker();
+        const bool pickerOpened = picker && IsWindow(picker) && pickerList && !IsWindowEnabled(main);
+        const auto pickerRows = pickerList ? ListView_GetItemCount(pickerList) : -1;
+        closePicker();
+        const bool pickerWorks = pickerOpened && !picker && IsWindowEnabled(main);
         bool toggled = false;
         if (!rows.empty()) {
             const Row first = rows.front();
@@ -721,7 +872,7 @@ struct App {
         const bool closeToTray = IsWindow(main) && !IsWindowVisible(main);
         const bool noMaximize = !(GetWindowLongPtrW(main, GWL_STYLE) & WS_MAXIMIZEBOX);
         const bool passed = windowCreated && trayAdded && initialZero && listCreated && controlsExist && counterChanged &&
-            toggled && filterWorks && minimized && closeToTray && noMaximize && !monitor && menuWorks &&
+            toggled && filterWorks && minimized && closeToTray && noMaximize && !monitor && menuWorks && pickerWorks &&
             customAdded && customRemoved && customReadded && detectedRemoval;
         auto flag = [](bool value) { return value ? "true" : "false"; };
         std::ostringstream json;
@@ -735,6 +886,8 @@ struct App {
              << "  \"catalog_list_created\": " << flag(listCreated) << ",\n"
              << "  \"catalog_rows\": " << mpg::catalog().size() << ",\n"
              << "  \"controls_created\": " << flag(controlsExist) << ",\n"
+             << "  \"add_process_picker\": " << flag(pickerWorks) << ",\n"
+             << "  \"add_process_rows\": " << pickerRows << ",\n"
              << "  \"enable_disable_works\": " << flag(toggled) << ",\n"
              << "  \"search_works\": " << flag(filterWorks) << ",\n"
              << "  \"custom_add_remove_readd\": " << flag(customAdded && customRemoved && customReadded) << ",\n"
@@ -787,6 +940,7 @@ LRESULT CALLBACK MainProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
         switch (LOWORD(wParam)) {
         case kSearch: if (HIWORD(wParam) == EN_CHANGE) app->fillList(); return 0;
         case kAdd: app->chooseExecutable(); return 0;
+        case kAddProcess: app->openPicker(); return 0;
         case kRemove: app->removeSelected(); return 0;
         case kToTray: app->hide(); return 0;
         case IDCANCEL: app->hide(); return 0;
@@ -883,7 +1037,49 @@ LRESULT CALLBACK MainProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
     case WM_CLOSE: app->hide(); return 0;
     case WM_QUERYENDSESSION: return TRUE;
     case WM_ENDSESSION: if (wParam) DestroyWindow(window); return 0;
-    case WM_DESTROY: app->cleanup(); PostQuitMessage(app->exitCode); return 0;
+    case WM_DESTROY: app->closePicker(); app->cleanup(); PostQuitMessage(app->exitCode); return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+LRESULT CALLBACK PickerProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        app = static_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams);
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+    }
+    if (!app) return DefWindowProcW(window, message, wParam, lParam);
+    switch (message) {
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+        SetBkMode(reinterpret_cast<HDC>(wParam), TRANSPARENT);
+        SetTextColor(reinterpret_cast<HDC>(wParam), kInk);
+        return reinterpret_cast<LRESULT>(app->background);
+    case WM_COMMAND:
+        switch (LOWORD(wParam)) {
+        case kPickFilter: if (HIWORD(wParam) == EN_CHANGE) app->fillPicker(); return 0;
+        case IDOK:
+        case kPickAdd: app->addPicked(); return 0;
+        case IDCANCEL:
+        case kPickCancel: app->closePicker(); return 0;
+        }
+        break;
+    case WM_NOTIFY: {
+        const auto* header = reinterpret_cast<NMHDR*>(lParam);
+        if (header->idFrom == kPickList && (header->code == NM_DBLCLK || header->code == NM_RETURN)) {
+            // Defer: adding destroys this window, which comctl32 is still notifying from.
+            PostMessageW(window, WM_COMMAND, kPickAdd, 0);
+        }
+        return 0;
+    }
+    case WM_CLOSE: app->closePicker(); return 0;
+    case WM_DESTROY:
+        // Also reached when the owner is destroyed first (Quit from the tray).
+        if (app->picker == window) {
+            app->picker = app->pickerList = app->pickerFilter = nullptr;
+            EnableWindow(app->main, TRUE);
+        }
+        return 0;
     }
     return DefWindowProcW(window, message, wParam, lParam);
 }
@@ -973,6 +1169,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     definition.hIconSm = app.mainIcon;
     definition.lpszClassName = kMainClass;
     if (!RegisterClassExW(&definition)) { CloseHandle(mutex); if (SUCCEEDED(com)) CoUninitialize(); return 1; }
+    WNDCLASSEXW pickerDefinition = definition;
+    pickerDefinition.lpfnWndProc = PickerProc;
+    pickerDefinition.hbrBackground = app.background;
+    pickerDefinition.lpszClassName = kPickerClass;
+    RegisterClassExW(&pickerDefinition);
     app.dpi = GetDpiForSystem();
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     RECT outer{0, 0, app.px(576), app.px(536)};
@@ -995,6 +1196,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     MSG message{};
     int loop = 0;
     while ((loop = GetMessageW(&message, nullptr, 0, 0)) > 0) {
+        if (app.picker && IsDialogMessageW(app.picker, &message)) continue;
         if (app.controlsReady && IsWindowVisible(window) && IsDialogMessageW(window, &message)) continue;
         TranslateMessage(&message);
         DispatchMessageW(&message);

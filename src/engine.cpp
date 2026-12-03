@@ -41,6 +41,32 @@ std::wstring imagePath(HANDLE process) {
     DWORD count = static_cast<DWORD>(text.size());
     return QueryFullProcessImageNameW(process, 0, text.data(), &count) ? std::wstring(text.data(), count) : std::wstring{};
 }
+// Classify a Java process from its launch command line. Read once per process
+// with the same PROCESS_QUERY_LIMITED_INFORMATION handle used for its path
+// (documented ProcessCommandLineInformation, Windows 8.1+). The text is
+// classified and dropped immediately: Minecraft launch lines carry tokens.
+ProcessHints javaHints(HANDLE process) {
+    using Query = LONG(WINAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    static const auto query = reinterpret_cast<Query>(reinterpret_cast<void*>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess")));
+    ProcessHints hints;
+    if (!query) return hints;
+    constexpr ULONG kProcessCommandLineInformation = 60;
+    struct Text { USHORT length, maximum; PWSTR buffer; };
+    ULONG size = 0;
+    query(process, kProcessCommandLineInformation, nullptr, 0, &size);
+    if (size < sizeof(Text) || size > (1u << 21)) return hints;
+    std::vector<unsigned char> buffer(size);
+    if (query(process, kProcessCommandLineInformation, buffer.data(), size, &size) < 0) return hints;
+    const auto* text = reinterpret_cast<const Text*>(buffer.data());
+    const auto* begin = reinterpret_cast<const unsigned char*>(text->buffer);
+    if (!text->buffer || begin < buffer.data() || begin + text->length > buffer.data() + buffer.size()) return hints;
+    const auto kind = classifyJavaCommandLine(std::wstring_view(text->buffer, text->length / sizeof(wchar_t)));
+    SecureZeroMemory(buffer.data(), buffer.size());
+    hints.minecraftJava = kind == JavaLaunch::MinecraftClient;
+    hints.javaHelper = kind == JavaLaunch::Helper;
+    return hints;
+}
 void enablePriorityPrivilege() {
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) return;
@@ -72,6 +98,7 @@ struct Record {
     std::uint64_t created = 0;
     bool target = false;
     Match match;
+    ProcessHints hints;
     std::uint64_t matchedSettings = 0, matchedRoots = 0;
     DWORD originalPriority = 0, appliedPriority = 0;
     bool priorityChanged = false;
@@ -250,12 +277,16 @@ struct Monitor::Impl {
                 record.executable = process.szExeFile;
                 if (!record.query && now >= record.nextOpen) {
                     record.query = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, record.pid));
-                    if (record.query) { record.created = createdAt(record.query.value); record.path = imagePath(record.query.value); }
+                    if (record.query) {
+                        record.created = createdAt(record.query.value);
+                        record.path = imagePath(record.query.value);
+                        if (javaExecutable(record.path)) record.hints = javaHints(record.query.value);
+                    }
                     else record.nextOpen = now + 60000;
                 }
                 if (!record.query || record.path.empty()) continue;
                 if (record.matchedSettings != settingsVersion || record.matchedRoots != rootsVersion) {
-                    record.match = matchProgram(record.path, settings, roots);
+                    record.match = matchProgram(record.path, settings, roots, record.hints);
                     record.matchedSettings = settingsVersion;
                     record.matchedRoots = rootsVersion;
                 }

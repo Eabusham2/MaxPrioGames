@@ -56,6 +56,29 @@ int main() {
     expect(!matchProgram(unknown.path + L"\\Another.exe", noDetection, {unknown}).matched, "extra detection toggle respected");
     expect(matchProgram(running, noDetection, {installed}).matched, "catalog games remain recognized without extra detection");
 
+    // Minecraft: Java Edition on any JDK, recognized by its launch command line.
+    const std::wstring adoptium = L"C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.5.11-hotspot\\bin\\javaw.exe";
+    expect(!matchProgram(adoptium, Settings{}).matched, "bare system java not assumed Minecraft");
+    expect(classifyJavaCommandLine(L"\"javaw.exe\" -Xmx4G -cp C:/Prism/jars/NewLaunch.jar org.prismlauncher.EntryPoint") == JavaLaunch::MinecraftClient, "Prism launch");
+    expect(classifyJavaCommandLine(L"javaw -Dminecraft.launcher.brand=minecraft-launcher -cp x.jar net.minecraft.client.main.Main --assetIndex 17") == JavaLaunch::MinecraftClient, "official launcher");
+    expect(classifyJavaCommandLine(L"java -cp a.jar net.fabricmc.loader.impl.launch.knot.KnotClient") == JavaLaunch::MinecraftClient, "Fabric");
+    expect(classifyJavaCommandLine(L"java -cp a.jar cpw.mods.bootstraplauncher.BootstrapLauncher --launchTarget forgeclient") == JavaLaunch::MinecraftClient, "Forge");
+    expect(classifyJavaCommandLine(L"java -jar C:/Prism/jars/JavaCheck.jar") == JavaLaunch::Helper, "Prism JavaCheck helper");
+    expect(classifyJavaCommandLine(L"java -Xmx8G -jar server.jar nogui") == JavaLaunch::Unknown, "dedicated server not a client");
+    expect(classifyJavaCommandLine(L"java -cp app.jar com.example.Main") == JavaLaunch::Unknown, "unrelated Java app");
+    ProcessHints minecraft; minecraft.minecraftJava = true;
+    const auto prism = matchProgram(adoptium, Settings{}, {}, minecraft);
+    expect(prism.matched && prism.catalogId == L"minecraft-java", "Prism Minecraft on system JDK");
+    expect(!matchProgram(L"C:\\Games\\Tool\\tool.exe", Settings{}, {}, minecraft).matched, "hint applies only to java images");
+    Settings mcOff; mcOff.disabledDefaults.push_back(L"minecraft-java");
+    expect(!matchProgram(adoptium, mcOff, {}, minecraft).matched, "disabled Minecraft default respected");
+    const std::wstring store = L"C:\\Users\\P\\AppData\\Local\\Packages\\Microsoft.4297127D64EC6_8wekyb3d8bbwe\\LocalCache\\Local\\runtime\\java-runtime-delta\\windows-x64\\java-runtime-delta\\bin\\javaw.exe";
+    expect(matchProgram(store, Settings{}).catalogId == L"minecraft-java", "Store launcher runtime path");
+    ProcessHints helper; helper.javaHelper = true;
+    expect(!matchProgram(L"C:\\Users\\P\\AppData\\Roaming\\PrismLauncher\\java\\java-runtime-delta\\bin\\javaw.exe", Settings{}, {}, helper).matched, "JavaCheck helper not boosted");
+    expect(matchProgram(L"C:\\Users\\P\\AppData\\Roaming\\PrismLauncher\\java\\java-runtime-delta\\bin\\javaw.exe", Settings{}).matched, "Prism-managed Java path");
+    expect(matchProgram(L"C:\\XboxGames\\Minecraft for Windows\\Content\\Minecraft.Windows.exe", Settings{}).catalogId == L"minecraft-bedrock", "Bedrock GDK path");
+
     const auto libraries = parseSteamLibraries(R"vdf("libraryfolders" { "0" { "path" "C:\\Steam" "apps" { "1" "2" } } "1" { "path" "D:\\Steam Library" } })vdf");
     expect(libraries.size() == 2 && libraries[1] == L"D:\\Steam Library", "modern Steam libraries");
     expect(parseSteamLibraries(R"vdf("LibraryFolders" { "1" "D:\\Games" })vdf").size() == 1, "legacy Steam libraries");

@@ -23,6 +23,16 @@ bool aliases(const CatalogEntry& entry, std::wstring_view path) {
         if (!hint.empty() && normalized.find(normalizePath(hint)) != std::wstring::npos) return true;
     return false;
 }
+constexpr wchar_t kMinecraftJavaId[] = L"minecraft-java";
+// Catalog aliases, plus Minecraft: Java Edition recognized from its launch
+// command line. Launchers such as Prism run the game on any installed JDK
+// (Adoptium, Zulu, the Store launcher's runtime, ...), so no path hint can
+// cover every java.exe/javaw.exe location.
+bool entryMatches(const CatalogEntry& entry, std::wstring_view path, const ProcessHints& hints) {
+    if (hints.javaHelper && javaExecutable(path)) return false;
+    if (aliases(entry, path)) return true;
+    return hints.minecraftJava && entry.id == kMinecraftJavaId && javaExecutable(path);
+}
 const CatalogEntry* entryForRoot(const InstalledRoot& root) {
     for (const auto& entry : catalog()) {
         if (!root.catalogId.empty() && entry.id == root.catalogId) return &entry;
@@ -33,6 +43,32 @@ const CatalogEntry* entryForRoot(const InstalledRoot& root) {
 }
 }
 
+bool javaExecutable(std::wstring_view path) {
+    const auto exe = basename(path);
+    return exe == L"java.exe" || exe == L"javaw.exe";
+}
+JavaLaunch classifyJavaCommandLine(std::wstring_view commandLine) {
+    std::wstring text(commandLine.substr(0, (std::min)(commandLine.size(), std::size_t{1} << 20)));
+    for (auto& c : text) c = static_cast<wchar_t>(std::towlower(c));
+    auto has = [&](const wchar_t* marker) { return text.find(marker) != std::wstring::npos; };
+    // Launcher probes (Prism/MultiMC JavaCheck) are short-lived tool runs.
+    if (has(L"javacheck")) return JavaLaunch::Helper;
+    // Dedicated servers are not the game client the player is looking at.
+    for (const auto* marker : {L"net.minecraft.server.", L"net.minecraft.bundler.", L"knotserver",
+                               L"forgeserver", L"fmlserver", L"nogui"})
+        if (has(marker)) return JavaLaunch::Unknown;
+    for (const auto* marker : {
+             L"net.minecraft.client.main.main",          // vanilla / official launcher
+             L"net.minecraft.launchwrapper.launch",      // legacy Forge / OptiFine
+             L"org.prismlauncher.entrypoint",            // Prism Launcher (args via stdin)
+             L"org.multimc.entrypoint", L"org.polymc.entrypoint", L"newlaunch.jar",
+             L".knot.knotclient",                        // Fabric / Quilt
+             L"cpw.mods.bootstraplauncher", L"cpw.mods.modlauncher", // Forge / NeoForge
+             L"com.moonsworth.lunar",                    // Lunar Client
+             L"minecraft.launcher.brand", L"--assetindex"})
+        if (has(marker)) return JavaLaunch::MinecraftClient;
+    return JavaLaunch::Unknown;
+}
 std::wstring normalizePath(std::wstring_view path) {
     std::wstring result(path);
     for (auto& c : result) {
@@ -82,7 +118,8 @@ std::wstring defaultCatalogId(std::wstring_view path) {
     for (const auto& entry : catalog()) if (aliases(entry, path)) return entry.id;
     return {};
 }
-Match matchProgram(std::wstring_view path, const Settings& settings, const std::vector<InstalledRoot>& roots) {
+Match matchProgram(std::wstring_view path, const Settings& settings, const std::vector<InstalledRoot>& roots,
+                   const ProcessHints& hints) {
     if (path.empty()) return {};
     for (const auto& excluded : settings.excludedPaths) if (samePath(path, excluded)) return {};
     const auto exe = basename(path);
@@ -92,8 +129,9 @@ Match matchProgram(std::wstring_view path, const Settings& settings, const std::
     for (const auto& custom : settings.customPrograms)
         if (samePath(path, custom.path)) return {true, custom.name, {}, false};
     if (excludedExecutable(path)) return {};
+    if (hints.javaHelper && javaExecutable(path)) return {};
     for (const auto& entry : catalog()) {
-        if (!aliases(entry, path)) continue;
+        if (!entryMatches(entry, path, hints)) continue;
         if (disabled(settings, entry.id) || (entry.service && !settings.includeGameServices)) return {};
     }
     for (const auto& root : roots) {
@@ -102,7 +140,7 @@ Match matchProgram(std::wstring_view path, const Settings& settings, const std::
         if (entry && (disabled(settings, entry->id) || (entry->service && !settings.includeGameServices))) return {};
     }
     for (const auto& entry : catalog())
-        if (aliases(entry, path)) return {true, entry.name, entry.id, entry.service};
+        if (entryMatches(entry, path, hints)) return {true, entry.name, entry.id, entry.service};
     for (const auto& root : roots) {
         if (!pathWithin(path, root.path)) continue;
         if (const auto* entry = entryForRoot(root)) return {true, entry->name, entry->id, entry->service};
